@@ -106,10 +106,42 @@ def test_pyi_stub_docstrings_are_clean():
 def test_jsx_bridge_hardening_guards():
     jsx = (PACKAGE_DIR / "google_analytics.jsx").read_text(encoding="utf-8")
     assert "isSafeGtagUrl" in jsx
+    assert "isSafeNonce" in jsx
     assert "normalizeTrackers" in jsx
     assert "MAX_PENDING_COMMANDS" in jsx
     assert '"[circular]"' in jsx
     assert 'typeof value === "bigint"' in jsx
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"measurement_id": "UA-123-1"}, "not a Google tag id"),
+        ({"gtag_url": "javascript:alert(1)"}, "https://"),
+        ({"gtag_url": "//evil.example/gtag.js"}, "protocol-relative"),
+        ({"nonce": 'bad"><script>'}, "nonce"),
+        ({"exclude_paths": ["admin"]}, "must start with '/'"),
+        ({"trackers": [{"trackingId": "UA-999-1"}]}, "not a Google tag id"),
+    ],
+)
+def test_direct_props_are_validated(kwargs, message):
+    with pytest.raises(rga.ConfigError, match=message):
+        rga.google_analytics(config=False, **kwargs)
+
+
+def test_direct_valid_and_dynamic_var_props_compile():
+    rendered = str(
+        rga.google_analytics(
+            config=False,
+            measurement_id="G-DIRECT1",
+            gtag_url="/metrics/gtag.js",
+            nonce="validNonce_123==",
+            consent=DemoState.consent,
+        )
+    )
+    assert 'measurementId:"G-DIRECT1"' in rendered
+    assert 'gtagUrl:"/metrics/gtag.js"' in rendered
+    assert 'nonce:"validNonce_123=="' in rendered
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -123,3 +155,15 @@ def test_jsx_bridge_syntax_valid():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_jsx_bridge_unit_tests():
+    test_file = Path(__file__).parent / "test_bridge.mjs"
+    result = subprocess.run(
+        ["node", "--test", str(test_file)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"

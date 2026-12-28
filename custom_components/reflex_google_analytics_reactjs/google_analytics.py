@@ -21,6 +21,7 @@ Example:
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from typing import Any
 
 import reflex as rx
@@ -28,7 +29,14 @@ from reflex.components.component import Component
 from reflex.event import passthrough_event_spec
 from reflex.vars.base import Var
 
-from .config import GoogleAnalyticsConfig, load_config
+from .config import (
+    ConfigError,
+    GoogleAnalyticsConfig,
+    _validate_gtag_url,
+    _validate_measurement_id,
+    _validate_nonce,
+    load_config,
+)
 from .constants import APP_WRAP_NAME, APP_WRAP_ORDER, REACT_GA4_VERSION
 
 _JSX_ASSET = rx.asset("google_analytics.jsx", shared=True)
@@ -153,7 +161,52 @@ class GoogleAnalytics(Component):
         if config is not False:
             resolved = config if isinstance(config, GoogleAnalyticsConfig) else load_config(config)
             props = {**resolved.to_props(), **props}
+        cls._validate_static_props(props)
         return super().create(*children, **props)
+
+    @staticmethod
+    def _validate_static_props(props: dict[str, Any]) -> None:
+        """Validate plain Python props so direct calls match config validation."""
+        measurement_id = props.get("measurement_id")
+        if isinstance(measurement_id, str):
+            cleaned = measurement_id.strip()
+            if cleaned:
+                _validate_measurement_id("measurement_id", cleaned)
+                props["measurement_id"] = cleaned
+            else:
+                props.pop("measurement_id", None)
+
+        gtag_url = props.get("gtag_url")
+        if isinstance(gtag_url, str):
+            cleaned = gtag_url.strip()
+            if cleaned:
+                _validate_gtag_url(cleaned)
+                props["gtag_url"] = cleaned
+            else:
+                props.pop("gtag_url", None)
+
+        nonce = props.get("nonce")
+        if isinstance(nonce, str):
+            cleaned = nonce.strip()
+            if cleaned:
+                _validate_nonce(cleaned)
+                props["nonce"] = cleaned
+            else:
+                props.pop("nonce", None)
+
+        exclude_paths = props.get("exclude_paths")
+        if isinstance(exclude_paths, list):
+            for path in exclude_paths:
+                if isinstance(path, str) and not path.startswith("/"):
+                    raise ConfigError(f"exclude_paths: {path!r} must start with '/'")
+
+        trackers = props.get("trackers")
+        if isinstance(trackers, list):
+            for entry in trackers:
+                if isinstance(entry, Mapping):
+                    tid = entry.get("trackingId") or entry.get("tracking_id")
+                    if isinstance(tid, str) and tid.strip():
+                        _validate_measurement_id("trackers", tid.strip())
 
 
 google_analytics = GoogleAnalytics.create
