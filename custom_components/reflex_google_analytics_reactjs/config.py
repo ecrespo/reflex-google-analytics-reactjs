@@ -33,11 +33,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .constants import (
     CONSENT_TYPES,
@@ -62,6 +64,10 @@ class ConfigError(ValueError):
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
+# CSP3 nonce characters (base64, base64url, hex, or alphanumeric tokens without delimiters).
+_NONCE_PATTERN = re.compile(r"^[A-Za-z0-9+/=_-]+$")
+# Control characters or whitespace disallowed in script URLs.
+_UNSAFE_URL_CHARS = re.compile(r"[\x00-\x20\x7f\\]")
 
 
 def _parse_bool(name: str, raw: Any) -> bool:
@@ -75,12 +81,45 @@ def _parse_bool(name: str, raw: Any) -> bool:
     raise ConfigError(f"{name}: expected a boolean, got {raw!r}")
 
 
-def _parse_list(raw: Any) -> list[str]:
+def _parse_list(name: str, raw: Any, *, allow_csv: bool = False) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, str):
-        return [item.strip() for item in raw.split(",") if item.strip()]
-    return [str(item) for item in raw]
+        if allow_csv:
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        raise ConfigError(f"{name}: expected a list of non-empty strings, got str")
+    if isinstance(raw, (bytes, bytearray, Mapping)) or not isinstance(raw, Iterable):
+        raise ConfigError(f"{name}: expected a list of non-empty strings, got {type(raw).__name__}")
+    items: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(f"{name}: expected a list of non-empty strings, got {item!r}")
+        items.append(item.strip())
+    return items
+
+
+def _validate_gtag_url(url: str) -> None:
+    if _UNSAFE_URL_CHARS.search(url):
+        raise ConfigError(f"gtag_url: must not contain whitespace or control characters: {url!r}")
+    if url.startswith("/"):
+        if url.startswith("//"):
+            raise ConfigError(f"gtag_url: protocol-relative URL {url!r} is not allowed")
+        parsed = urlsplit(url)
+        if parsed.scheme or parsed.netloc:
+            raise ConfigError(f"gtag_url: invalid relative URL {url!r}")
+        return
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ConfigError(f"gtag_url: expected an https:// URL or relative '/...' path, got {url!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError("gtag_url: credentials in URL are not allowed")
+
+
+def _validate_nonce(nonce: str) -> None:
+    if not _NONCE_PATTERN.match(nonce):
+        raise ConfigError(
+            "nonce: expected a non-empty token using letters, digits, '+', '/', '=', '_', or '-'"
+        )
 
 
 @dataclass
@@ -109,9 +148,13 @@ class ConsentDefaults:
             if value is not None and value not in CONSENT_VALUES:
                 raise ConfigError(f"consent.{name}: expected 'granted' or 'denied', got {value!r}")
         if self.wait_for_update is not None and (
-            not isinstance(self.wait_for_update, int) or self.wait_for_update < 0
+            isinstance(self.wait_for_update, bool)
+            or not isinstance(self.wait_for_update, int)
+            or self.wait_for_update < 0
         ):
             raise ConfigError("consent.wait_for_update: expected a non-negative integer (ms)")
+        if self.region is not None:
+            self.region = _parse_list("consent.region", self.region)
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> ConsentDefaults:
@@ -121,7 +164,7 @@ class ConsentDefaults:
             raise ConfigError(f"consent: unknown keys {unknown}; expected some of {sorted(known)}")
         values = dict(data)
         if "region" in values:
-            values["region"] = _parse_list(values["region"])
+            values["region"] = _parse_list("consent.region", values["region"])
         return cls(**values)
 
     def to_gtag(self) -> dict[str, Any]:
@@ -173,15 +216,35 @@ class GoogleAnalyticsConfig:
     def __post_init__(self) -> None:
         if isinstance(self.consent, Mapping):
             self.consent = ConsentDefaults.from_mapping(self.consent)
-        self.additional_ids = _parse_list(self.additional_ids)
-        self.exclude_paths = _parse_list(self.exclude_paths)
+        elif self.consent is not None and not isinstance(self.consent, ConsentDefaults):
+            raise ConfigError(
+                f"consent: expected a mapping or ConsentDefaults, got {type(self.consent).__name__}"
+            )
+        self.additional_ids = _parse_list("additional_ids", self.additional_ids)
+        self.exclude_paths = _parse_list("exclude_paths", self.exclude_paths)
         if self.measurement_id is not None:
             self.measurement_id = str(self.measurement_id).strip() or None
+        if self.gtag_url is not None:
+            if not isinstance(self.gtag_url, str):
+                raise ConfigError(f"gtag_url: expected a string, got {type(self.gtag_url).__name__}")
+            self.gtag_url = self.gtag_url.strip() or None
+        if self.nonce is not None:
+            if not isinstance(self.nonce, str):
+                raise ConfigError(f"nonce: expected a string, got {type(self.nonce).__name__}")
+            self.nonce = self.nonce.strip() or None
+        if not isinstance(self.gtag_options, Mapping):
+            raise ConfigError(f"gtag_options: expected a mapping, got {type(self.gtag_options).__name__}")
+        self.gtag_options = dict(self.gtag_options)
+        if not isinstance(self.user_properties, Mapping):
+            raise ConfigError(
+                f"user_properties: expected a mapping, got {type(self.user_properties).__name__}"
+            )
+        self.user_properties = dict(self.user_properties)
         self.validate()
 
     # ------------------------------------------------------------ validation
     def validate(self) -> None:
-        """Raise :class:`ConfigError` on malformed ids or paths."""
+        """Raise :class:`ConfigError` on malformed ids, URLs, nonces, or paths."""
         for name, value in [("measurement_id", self.measurement_id)] + [
             ("additional_ids", item) for item in self.additional_ids
         ]:
@@ -191,9 +254,18 @@ class GoogleAnalyticsConfig:
                 )
         if self.additional_ids and not self.measurement_id:
             raise ConfigError("additional_ids requires a primary measurement_id")
+        seen_ids: set[str] = {self.measurement_id} if self.measurement_id else set()
+        for item in self.additional_ids:
+            if item in seen_ids:
+                raise ConfigError(f"additional_ids: duplicate tag id {item!r}")
+            seen_ids.add(item)
         for path in self.exclude_paths:
             if not path.startswith("/"):
                 raise ConfigError(f"exclude_paths: {path!r} must start with '/'")
+        if self.gtag_url is not None:
+            _validate_gtag_url(self.gtag_url)
+        if self.nonce is not None:
+            _validate_nonce(self.nonce)
 
     # --------------------------------------------------------------- loaders
     @classmethod
@@ -220,15 +292,21 @@ class GoogleAnalyticsConfig:
         file = Path(path)
         if not file.is_file():
             raise ConfigError(f"Google Analytics config file not found: {file}")
-        if file.suffix.lower() == ".json":
-            data = json.loads(file.read_text(encoding="utf-8"))
-        else:
-            data = tomllib.loads(file.read_text(encoding="utf-8"))
-            if file.name == "pyproject.toml":
-                for key in PYPROJECT_TABLE:
-                    data = data.get(key, {})
-            elif TOML_TABLE in data and isinstance(data[TOML_TABLE], dict):
-                data = data[TOML_TABLE]
+        try:
+            text = file.read_text(encoding="utf-8")
+            if file.suffix.lower() == ".json":
+                data = json.loads(text)
+            else:
+                data = tomllib.loads(text)
+                if file.name == "pyproject.toml":
+                    for key in PYPROJECT_TABLE:
+                        if not isinstance(data, Mapping):
+                            raise ConfigError(f"{file}: expected a table at [tool.reflex-google-analytics]")
+                        data = data.get(key, {})
+                elif TOML_TABLE in data and isinstance(data[TOML_TABLE], dict):
+                    data = data[TOML_TABLE]
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+            raise ConfigError(f"Could not parse {file}: {error}") from error
         if not isinstance(data, Mapping):
             raise ConfigError(f"{file}: expected a table/object at the top level")
         return cls.from_mapping(data, source=str(file))
@@ -247,16 +325,19 @@ class GoogleAnalyticsConfig:
             if isinstance(current, bool):
                 changes[f.name] = _parse_bool(ENV_PREFIX + f.name.upper(), raw)
             elif isinstance(current, list):
-                changes[f.name] = _parse_list(raw)
+                changes[f.name] = _parse_list(ENV_PREFIX + f.name.upper(), raw, allow_csv=True)
             else:
                 changes[f.name] = raw.strip() or None
         for name in ("gtag_options", "user_properties", "consent"):
             raw = environ.get(ENV_PREFIX + name.upper())
             if raw:
                 try:
-                    changes[name] = json.loads(raw)
+                    parsed = json.loads(raw)
                 except json.JSONDecodeError as error:
                     raise ConfigError(f"{ENV_PREFIX}{name.upper()}: expected JSON ({error})") from error
+                if not isinstance(parsed, Mapping):
+                    raise ConfigError(f"{ENV_PREFIX}{name.upper()}: expected a JSON object")
+                changes[name] = parsed
         if not changes:
             return self
         source = f"{self.source or 'defaults'} + env"

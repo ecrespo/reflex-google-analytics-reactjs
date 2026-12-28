@@ -108,8 +108,12 @@ def _clean(params: Mapping[str, Any] | None) -> dict[str, Any]:
     return {key: value for key, value in (params or {}).items() if value is not None}
 
 
+def _serialize_arg(arg: Any) -> str:
+    return json.dumps(arg, default=str, allow_nan=False).replace("<", "\\u003c")
+
+
 def _call(method: str, *args: Any, callback: Any = None) -> EventSpec:
-    js_args = ", ".join(json.dumps(arg, default=str) for arg in args)
+    js_args = ", ".join(_serialize_arg(arg) for arg in args)
     script = (
         f"(() => {{ const ga = {BROWSER_API};"
         " if (!ga) { console.warn('reflex-google-analytics: component not mounted'); return null; }"
@@ -123,6 +127,8 @@ def _call(method: str, *args: Any, callback: Any = None) -> EventSpec:
 # ------------------------------------------------------------------ generic
 def gtag(command: str, *args: Any) -> EventSpec:
     """Raw ``gtag(command, ...args)``, e.g. ``gtag("set", {"currency": "EUR"})``."""
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError("gtag: command must be a non-empty string")
     return _call("gtag", command, *args)
 
 
@@ -165,6 +171,8 @@ def _consent_values(types: Iterable[str], value: str) -> dict[str, str]:
 
 def update_consent(**values: str) -> EventSpec:
     """``gtag("consent", "update", {...})``, e.g. ``update_consent(analytics_storage="granted")``."""
+    if not values:
+        raise ValueError("update_consent: at least one consent type is required")
     for key, value in values.items():
         if key not in CONSENT_TYPES:
             raise ValueError(f"Unknown consent type {key!r}")
@@ -199,6 +207,8 @@ def get_field(field: str, callback: Any) -> EventSpec:
 
     Resolves to ``None`` in test mode or when tracking is disabled.
     """
+    if not isinstance(field, str) or not field.strip():
+        raise ValueError("get_field: field must be a non-empty string")
     return _call("get", field, callback=callback)
 
 
@@ -307,7 +317,7 @@ def purchase(
     coupon: str | None = None,
     affiliation: str | None = None,
 ) -> EventSpec:
-    if not transaction_id:
+    if not isinstance(transaction_id, str) or not transaction_id.strip():
         raise ValueError("purchase: transaction_id is required (GA4 deduplicates on it)")
     return _ecommerce(
         "purchase",
@@ -328,4 +338,6 @@ def refund(
     currency: str | None = None,
     items: Iterable[Item] | None = None,
 ) -> EventSpec:
+    if not isinstance(transaction_id, str) or not transaction_id.strip():
+        raise ValueError("refund: transaction_id is required")
     return _ecommerce("refund", items, value, currency, transaction_id=transaction_id)

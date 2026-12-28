@@ -51,6 +51,7 @@ class GoogleAnalytics(Component):
     lib_dependencies: list[str] = [f"react-ga4@{REACT_GA4_VERSION}"]
 
     # ------------------------------------------------------------------ ids
+
     # GA4 measurement id, ``G-XXXXXXXXXX``.
     measurement_id: Var[str]
 
@@ -59,6 +60,7 @@ class GoogleAnalytics(Component):
     trackers: Var[list[dict[str, Any]]]
 
     # ------------------------------------------------------------- behaviour
+
     # Master switch. When False nothing is loaded and every action is a no-op.
     enabled: Var[bool]
 
@@ -73,8 +75,10 @@ class GoogleAnalytics(Component):
     # ``config`` is turned off so the landing page is not counted twice).
     track_page_views: Var[bool]
 
-    # Include the query string / the hash in the tracked page path.
+    # Include the query string in the tracked page path.
     include_search: Var[bool]
+
+    # Include the URL hash fragment in the tracked page path.
     include_hash: Var[bool]
 
     # Routes that never get a page_view. ``/admin`` is exact, ``/admin/*`` a prefix.
@@ -84,6 +88,7 @@ class GoogleAnalytics(Component):
     respect_do_not_track: Var[bool]
 
     # ----------------------------------------------------------------- tag
+
     # Alternative gtag.js URL (server-side tagging or a first-party proxy).
     gtag_url: Var[str]
 
@@ -103,6 +108,7 @@ class GoogleAnalytics(Component):
     user_properties: Var[dict[str, Any]]
 
     # ------------------------------------------------------------- consent
+
     # Consent mode v2 defaults, sent before ``config``:
     # ``{"analytics_storage": "denied", ..., "wait_for_update": 500}``.
     default_consent: Var[dict[str, Any]]
@@ -118,6 +124,7 @@ class GoogleAnalytics(Component):
     url_passthrough: Var[bool]
 
     # -------------------------------------------------------------- events
+
     # Fired once after mounting with the tracker status:
     # ``{initialized, disabled, disabled_reason, test_mode, measurement_id, measurement_ids, opted_out, last_page}``.
     on_ready: rx.EventHandler[passthrough_event_spec(dict[str, Any])]
