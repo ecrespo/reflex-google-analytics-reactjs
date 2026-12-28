@@ -26,6 +26,8 @@ import ReactGA from "react-ga4";
 const API_KEY = "__reflexGA";
 const OPT_OUT_STORAGE_KEY = "reflex-ga:opt-out";
 const MAX_PENDING_COMMANDS = 100;
+const UNSAFE_URL_CHARS = /[\u0000-\u0020\u007f\\]/;
+const NONCE_PATTERN = /^[A-Za-z0-9+/=_-]+$/;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -70,7 +72,7 @@ const compact = (object) => {
 const isSafeGtagUrl = (url) => {
   if (typeof url !== "string") return false;
   const trimmed = url.trim();
-  if (!trimmed || /[\s\\]/.test(trimmed)) return false;
+  if (!trimmed || UNSAFE_URL_CHARS.test(trimmed)) return false;
   if (trimmed.startsWith("/")) return !trimmed.startsWith("//");
   try {
     const parsed = new URL(trimmed);
@@ -78,6 +80,13 @@ const isSafeGtagUrl = (url) => {
   } catch (_error) {
     return false;
   }
+};
+
+/** Allow only CSP3 nonce token characters (matches Python config validation). */
+const isSafeNonce = (nonce) => {
+  if (typeof nonce !== "string") return false;
+  const trimmed = nonce.trim();
+  return Boolean(trimmed) && NONCE_PATTERN.test(trimmed);
 };
 
 /** Normalize and deduplicate tracker configs defensively. */
@@ -440,10 +449,19 @@ const initialize = (props) => {
     state.locationOverridden = true;
   }
 
+  let safeNonce;
+  if (nonce !== undefined && nonce !== null && nonce !== "") {
+    if (isSafeNonce(nonce)) {
+      safeNonce = nonce.trim();
+    } else {
+      console.warn("reflex-google-analytics: ignoring invalid CSP nonce");
+    }
+  }
+
   ReactGA.initialize(configs, {
     testMode: state.testMode,
     gtagUrl: safeGtagUrl,
-    nonce: typeof nonce === "string" && nonce.trim() ? nonce.trim() : undefined,
+    nonce: safeNonce,
     gaOptions: isPlainObject(gaOptions) && Object.keys(gaOptions).length ? gaOptions : undefined,
     gtagOptions: Object.keys(options).length ? options : undefined,
   });
@@ -530,3 +548,19 @@ export function ReflexGoogleAnalytics({ children, onReady, onPageView, onCommand
 
   return children ?? null;
 }
+
+/** Internal helpers exported for Node unit tests (tree-shaken in app bundles). */
+export const __testing = {
+  MAX_PENDING_COMMANDS,
+  toJsonSafe,
+  compact,
+  isSafeGtagUrl,
+  isSafeNonce,
+  normalizeTrackers,
+  pathIsExcluded,
+  pageLocation,
+  whenReady,
+  api,
+  state,
+  initialize,
+};

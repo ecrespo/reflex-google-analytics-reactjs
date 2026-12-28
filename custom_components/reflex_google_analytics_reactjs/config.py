@@ -98,6 +98,13 @@ def _parse_list(name: str, raw: Any, *, allow_csv: bool = False) -> list[str]:
     return items
 
 
+def _validate_measurement_id(name: str, value: str) -> None:
+    if not MEASUREMENT_ID_PATTERN.match(value):
+        raise ConfigError(
+            f"{name}: {value!r} is not a Google tag id (expected G-XXXXXXXXXX, GT-, AW- or DC-)"
+        )
+
+
 def _validate_gtag_url(url: str) -> None:
     if _UNSAFE_URL_CHARS.search(url):
         raise ConfigError(f"gtag_url: must not contain whitespace or control characters: {url!r}")
@@ -248,10 +255,8 @@ class GoogleAnalyticsConfig:
         for name, value in [("measurement_id", self.measurement_id)] + [
             ("additional_ids", item) for item in self.additional_ids
         ]:
-            if value is not None and not MEASUREMENT_ID_PATTERN.match(value):
-                raise ConfigError(
-                    f"{name}: {value!r} is not a Google tag id (expected G-XXXXXXXXXX, GT-, AW- or DC-)"
-                )
+            if value is not None:
+                _validate_measurement_id(name, value)
         if self.additional_ids and not self.measurement_id:
             raise ConfigError("additional_ids requires a primary measurement_id")
         seen_ids: set[str] = {self.measurement_id} if self.measurement_id else set()
