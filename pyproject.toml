@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reflex-google-analytics-reactjs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Google Analytics 4 for Reflex, powered by react-ga4: config file, automatic SPA page views, consent mode v2, typed GA4 events and ecommerce helpers from Python"
 readme = "README.md"
 license = { text = "MIT" }

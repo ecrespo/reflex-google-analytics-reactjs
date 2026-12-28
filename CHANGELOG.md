@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.1 - 2026-12-28
+
+Security, validation, bridge robustness, and CI hardening.
+
+- **Security & validation**:
+  - Validate `gtag_url` in both Python config and the JSX bridge (HTTPS without credentials or safe same-origin relative path) and validate CSP `nonce` format.
+  - Enforce strict typing on list/dict configuration fields.
+  - Escape `<` in serialized action script payloads and reject non-finite numbers (`NaN`/`Infinity`).
+  - Validate required non-empty inputs in `gtag()`, `get_field()`, `update_consent()`, `purchase()`, and `refund()`.
+- **JSX bridge hardening**:
+  - Guard `toJsonSafe()` against circular references, `BigInt`, `Symbol`, invalid `Date`, and non-finite numbers.
+  - Defensively normalize and deduplicate tracker configurations, cap the pre-init pending command queue (`MAX_PENDING_COMMANDS`), and preserve filtered page paths/locations safely.
+- **Tests, dependencies & CI**:
+  - Add regression tests covering config/action validation, script escaping, and bridge/component compilation safeguards.
+  - Refresh `uv.lock`, add weekly Dependabot updates for `uv`, bump `ruff-pre-commit` to `v0.17.8`, adopt Node.js 26 Active LTS (`actions/setup-node` `v7.2.0`), add a `pip-audit` dependency audit job, pin CI tool versions, and set explicit job timeouts.
+
 ## 0.1.0 - 2026-10-24
 
 First release.
