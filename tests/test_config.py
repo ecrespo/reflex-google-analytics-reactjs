@@ -110,15 +110,47 @@ def test_env_overrides(tmp_path):
         ({"measurement_id": "UA-123-1"}, "not a Google tag id"),
         ({"measurement_id": "G-OK1", "mesurement_id": "typo"}, "unknown keys"),
         ({"additional_ids": ["AW-1"]}, "requires a primary"),
+        ({"measurement_id": "G-OK1", "additional_ids": ["G-OK1"]}, "duplicate"),
+        ({"measurement_id": "G-OK1", "additional_ids": ["AW-1", "AW-1"]}, "duplicate"),
         ({"measurement_id": "G-OK1", "exclude_paths": ["admin"]}, "must start with '/'"),
+        ({"measurement_id": "G-OK1", "exclude_paths": "/admin"}, "list of non-empty strings"),
+        ({"measurement_id": "G-OK1", "gtag_options": ["not", "a", "dict"]}, "mapping"),
+        ({"measurement_id": "G-OK1", "user_properties": "bad"}, "mapping"),
+        ({"measurement_id": "G-OK1", "consent": ["bad"]}, "mapping"),
         ({"measurement_id": "G-OK1", "consent": {"analytics_storage": "yes"}}, "granted' or 'denied"),
         ({"measurement_id": "G-OK1", "consent": {"cookies": "denied"}}, "unknown keys"),
         ({"measurement_id": "G-OK1", "consent": {"wait_for_update": -5}}, "non-negative"),
+        ({"measurement_id": "G-OK1", "consent": {"wait_for_update": True}}, "non-negative integer"),
+        ({"measurement_id": "G-OK1", "consent": {"region": "ES"}}, "list of non-empty"),
+        ({"measurement_id": "G-OK1", "consent": {"region": [""]}}, "non-empty"),
+        ({"measurement_id": "G-OK1", "gtag_url": "http://example.com/gtag.js"}, "https://"),
+        ({"measurement_id": "G-OK1", "gtag_url": "javascript:alert(1)"}, "https://"),
+        ({"measurement_id": "G-OK1", "gtag_url": "//evil.example/gtag.js"}, "protocol-relative"),
+        ({"measurement_id": "G-OK1", "gtag_url": "https://user:pass@example.com/gtag.js"}, "credentials"),
+        ({"measurement_id": "G-OK1", "gtag_url": "https://example.com/gtag.js\nx"}, "whitespace"),
+        ({"measurement_id": "G-OK1", "gtag_url": "relative/gtag.js"}, "https://"),
+        ({"measurement_id": "G-OK1", "nonce": 'bad"><script>'}, "nonce"),
+        ({"measurement_id": "G-OK1", "nonce": "has space"}, "nonce"),
     ],
 )
 def test_validation_errors(data, message):
     with pytest.raises(rga.ConfigError, match=message):
         GoogleAnalyticsConfig.from_mapping(data)
+
+
+@pytest.mark.parametrize(
+    "gtag_url",
+    [
+        "https://metrics.example.com/gtag/js",
+        "/metrics/gtag.js",
+        "/gtag/js?v=1",
+    ],
+)
+def test_valid_gtag_url_and_nonce(gtag_url):
+    config = GoogleAnalyticsConfig(measurement_id="G-OK1", gtag_url=gtag_url, nonce="abc123+/=_-XYZ")
+    props = config.to_props(prod=True)
+    assert props["gtag_url"] == gtag_url
+    assert props["nonce"] == "abc123+/=_-XYZ"
 
 
 def test_bad_env_values():
@@ -127,6 +159,22 @@ def test_bad_env_values():
         config.with_env({"GOOGLE_ANALYTICS_ENABLED": "maybe"})
     with pytest.raises(rga.ConfigError, match="JSON"):
         config.with_env({"GOOGLE_ANALYTICS_GTAG_OPTIONS": "{nope"})
+    with pytest.raises(rga.ConfigError, match="JSON object"):
+        config.with_env({"GOOGLE_ANALYTICS_GTAG_OPTIONS": "[1, 2]"})
+    with pytest.raises(rga.ConfigError, match="JSON object"):
+        config.with_env({"GOOGLE_ANALYTICS_USER_PROPERTIES": '"string"'})
+    with pytest.raises(rga.ConfigError, match="JSON object"):
+        config.with_env({"GOOGLE_ANALYTICS_CONSENT": '["analytics_storage"]'})
+
+
+def test_malformed_config_files_raise_config_error(tmp_path):
+    bad_toml = write(tmp_path, "broken.toml", "measurement_id = [unclosed\n")
+    with pytest.raises(rga.ConfigError, match="Could not parse"):
+        rga.load_config(bad_toml, env=False)
+
+    bad_json = write(tmp_path, "broken.json", '{"measurement_id": ')
+    with pytest.raises(rga.ConfigError, match="Could not parse"):
+        rga.load_config(bad_json, env=False)
 
 
 def test_missing_file():

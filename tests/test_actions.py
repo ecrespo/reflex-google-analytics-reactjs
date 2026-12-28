@@ -97,3 +97,33 @@ def test_ecommerce_validation():
         rga.view_item([{"price": 1}])
     with pytest.raises(ValueError, match="transaction_id"):
         rga.purchase("", 1, "USD", [{"item_id": "A"}])
+    with pytest.raises(ValueError, match="transaction_id"):
+        rga.purchase("   ", 1, "USD", [{"item_id": "A"}])
+    with pytest.raises(ValueError, match="transaction_id"):
+        rga.refund("")
+    with pytest.raises(ValueError, match="transaction_id"):
+        rga.refund("   ")
+    assert 'ga.event("refund", {"transaction_id": "T-9"})' in script_of(rga.refund("T-9"))
+
+
+def test_script_serialization_hardening():
+    script = script_of(rga.event("feedback", text="</script><img src=x>"))
+    assert "</script>" not in script
+    assert r"\u003c/script>" in script
+
+    for bad_number in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            rga.event("metric", value=bad_number)
+
+
+def test_action_input_validation():
+    with pytest.raises(ValueError, match="command"):
+        rga.gtag("")
+    with pytest.raises(ValueError, match="command"):
+        rga.gtag("   ")
+    with pytest.raises(ValueError, match="field"):
+        rga.get_field("", CallbackState.receive)
+    with pytest.raises(ValueError, match="field"):
+        rga.get_field("   ", CallbackState.receive)
+    with pytest.raises(ValueError, match="at least one consent type"):
+        rga.update_consent()
