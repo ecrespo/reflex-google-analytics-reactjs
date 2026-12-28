@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UV_VERSION: "0.11.7"
+  UV_VERSION: "0.14.0"
   NODE_VERSION: "26"
   TWINE_VERSION: "7.0.0"
   PIP_AUDIT_VERSION: "2.10.1"
@@ -40,6 +40,8 @@ jobs:
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
       # pytest runs in the test matrix below, so skip the pre-push stage here.
       - run: uv run pre-commit run --all-files --show-diff-on-failure --hook-stage pre-commit
+      - name: Type-check package with mypy
+        run: uv run mypy
 
   test:
     name: pytest (Python ${{ matrix.python-version }})
