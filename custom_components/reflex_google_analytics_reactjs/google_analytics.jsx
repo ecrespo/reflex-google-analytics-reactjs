@@ -25,23 +25,32 @@ import ReactGA from "react-ga4";
 
 const API_KEY = "__reflexGA";
 const OPT_OUT_STORAGE_KEY = "reflex-ga:opt-out";
+const MAX_PENDING_COMMANDS = 100;
 
 /* ------------------------------------------------------------------ helpers */
 
 /** Make any gtag argument safe to ship to the Reflex backend. */
-const toJsonSafe = (value, depth = 0) => {
+const toJsonSafe = (value, depth = 0, seen = new WeakSet()) => {
   if (value === undefined) return null;
-  if (value === null || typeof value !== "object") {
-    return typeof value === "function" ? "[function]" : value;
-  }
-  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "function") return "[function]";
+  if (typeof value === "symbol") return String(value);
+  if (typeof value === "number" && !Number.isFinite(value)) return null;
+  if (value === null || typeof value !== "object") return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
   if (depth > 6) return "[nested]";
-  if (Array.isArray(value)) return value.map((item) => toJsonSafe(item, depth + 1));
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (item !== undefined) out[key] = toJsonSafe(item, depth + 1);
+  if (seen.has(value)) return "[circular]";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => toJsonSafe(item, depth + 1, seen));
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) out[key] = toJsonSafe(item, depth + 1, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  return out;
 };
 
 const isPlainObject = (value) =>
@@ -55,6 +64,54 @@ const compact = (object) => {
     if (item !== undefined && item !== null) out[key] = item;
   }
   return out;
+};
+
+/** Allow only HTTPS URLs (without credentials) or same-origin relative paths (`/foo`, not `//foo`). */
+const isSafeGtagUrl = (url) => {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed || /[\s\\]/.test(trimmed)) return false;
+  if (trimmed.startsWith("/")) return !trimmed.startsWith("//");
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+  } catch (_error) {
+    return false;
+  }
+};
+
+/** Normalize and deduplicate tracker configs defensively. */
+const normalizeTrackers = (trackers, measurementId) => {
+  const raw =
+    Array.isArray(trackers) && trackers.length
+      ? trackers
+      : typeof measurementId === "string" && measurementId.trim()
+        ? [{ trackingId: measurementId.trim() }]
+        : [];
+  const seen = new Set();
+  const configs = [];
+  for (const tracker of raw) {
+    let entry = null;
+    if (typeof tracker === "string" && tracker.trim()) {
+      entry = { trackingId: tracker.trim() };
+    } else if (isPlainObject(tracker)) {
+      const id =
+        typeof tracker.trackingId === "string"
+          ? tracker.trackingId.trim()
+          : typeof tracker.tracking_id === "string"
+            ? tracker.tracking_id.trim()
+            : "";
+      if (id) {
+        const { tracking_id: _ignored, ...rest } = tracker;
+        entry = { ...rest, trackingId: id };
+      }
+    }
+    if (entry && !seen.has(entry.trackingId)) {
+      seen.add(entry.trackingId);
+      configs.push(entry);
+    }
+  }
+  return configs;
 };
 
 const readStorage = (key) => {
@@ -137,22 +194,45 @@ const whenReady = (fn) => {
     fn();
     return true;
   }
+  if (state.pending.length >= MAX_PENDING_COMMANDS) {
+    state.pending.shift();
+  }
   state.pending.push(fn);
   return true;
 };
 
+const currentPagePath = () =>
+  window.location.pathname +
+  (state.includeSearch ? window.location.search : "") +
+  (state.includeHash ? window.location.hash : "");
+
 /**
- * `page_location` for a tracked path. Built from the origin plus the path we
- * already filtered with `includeSearch`/`includeHash`, so query strings (reset
- * tokens, emails...) never reach Google through the full `location.href`.
+ * `page_location` for a tracked path. Always applies `includeSearch` and
+ * `includeHash` so query strings (reset tokens, emails...) never leak to Google,
+ * and rejects protocol-relative (`//host`) or non-HTTP(S) inputs.
  */
 const pageLocation = (page) => {
-  if (typeof page === "string" && page.startsWith("/")) return window.location.origin + page;
-  // Anything else (relative or absolute URL, no path at all): filter it, never fall back to href.
-  const url = new URL(typeof page === "string" && page ? page : window.location.href, window.location.href);
-  if (!state.includeSearch) url.search = "";
-  if (!state.includeHash) url.hash = "";
-  return url.href;
+  const fallback = () => {
+    const url = new URL(window.location.href);
+    if (!state.includeSearch) url.search = "";
+    if (!state.includeHash) url.hash = "";
+    return url.href;
+  };
+  try {
+    const isSafeRelativePath = typeof page === "string" && page.startsWith("/") && !page.startsWith("//");
+    const input = isSafeRelativePath
+      ? window.location.origin + page
+      : typeof page === "string" && page && !page.startsWith("//")
+        ? page
+        : window.location.href;
+    const url = new URL(input, window.location.href);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return fallback();
+    if (!state.includeSearch) url.search = "";
+    if (!state.includeHash) url.hash = "";
+    return url.href;
+  } catch (_error) {
+    return fallback();
+  }
 };
 
 /**
@@ -187,8 +267,18 @@ const api = {
   /** Manual page view. Defaults to the current location and document title. */
   pageView: (path, title, extra) =>
     whenReady(() => {
-      const page = path || window.location.pathname + (state.includeSearch ? window.location.search : "");
-      const location = pageLocation(page);
+      const rawPage =
+        typeof path === "string" && path && !path.startsWith("//") ? path : currentPagePath();
+      const location = pageLocation(rawPage);
+      let page = rawPage;
+      if (rawPage.startsWith("/")) {
+        try {
+          const parsed = new URL(location);
+          page = parsed.pathname + parsed.search + parsed.hash;
+        } catch (_error) {
+          page = currentPagePath();
+        }
+      }
       // Later events belong to the real route, not to this (possibly virtual) page.
       syncPageLocation(pageLocation(null));
       ReactGA.send({
@@ -216,17 +306,19 @@ const api = {
     whenReady(() => ReactGA.gtag("set", "user_properties", compact(properties))),
 
   /** Consent mode v2: `consent("update", {analytics_storage: "granted"})`. */
-  consent: (mode, values) => {
-    if (state.disabled) return false;
-    // Consent commands are safe (and expected) before `config`, so they skip the queue.
-    ReactGA.gtag("consent", mode || "update", compact(values));
-    return true;
-  },
+  consent: (mode, values) =>
+    whenReady(() => {
+      const clean = compact(values);
+      if (!Object.keys(clean).length) return;
+      const safeMode = mode === "default" || mode === "update" ? mode : "update";
+      ReactGA.gtag("consent", safeMode, clean);
+    }),
 
   /** Official GA opt-out: `window['ga-disable-<ID>'] = true`, remembered in localStorage. */
   optOut: () => {
     writeStorage(OPT_OUT_STORAGE_KEY, "1");
     setOptOutFlags(true);
+    state.pending = [];
     return true;
   },
 
@@ -301,17 +393,23 @@ const initialize = (props) => {
     userProperties,
   } = props;
 
-  const configs = Array.isArray(trackers) && trackers.length
-    ? trackers.map((tracker) =>
-        typeof tracker === "string" ? { trackingId: tracker } : { ...tracker, trackingId: tracker.trackingId || tracker.tracking_id },
-      )
-    : measurementId
-      ? [{ trackingId: measurementId }]
-      : [];
+  const configs = normalizeTrackers(trackers, measurementId);
 
   if (!enabled) return disable("disabled");
   if (!configs.length) return disable("missing_measurement_id");
   if (respectDoNotTrack && doNotTrackEnabled()) return disable("do_not_track");
+
+  let safeGtagUrl;
+  if (gtagUrl !== undefined && gtagUrl !== null && gtagUrl !== "") {
+    if (isSafeGtagUrl(gtagUrl)) {
+      safeGtagUrl = gtagUrl.trim();
+    } else {
+      console.warn(
+        "reflex-google-analytics: ignoring unsafe gtagUrl (must be https:// or a relative /path)",
+      );
+      return disable("invalid_gtag_url");
+    }
+  }
 
   state.testMode = !!testMode;
   state.includeSearch = !!includeSearch;
@@ -344,8 +442,8 @@ const initialize = (props) => {
 
   ReactGA.initialize(configs, {
     testMode: state.testMode,
-    gtagUrl: gtagUrl || undefined,
-    nonce: nonce || undefined,
+    gtagUrl: safeGtagUrl,
+    nonce: typeof nonce === "string" && nonce.trim() ? nonce.trim() : undefined,
     gaOptions: isPlainObject(gaOptions) && Object.keys(gaOptions).length ? gaOptions : undefined,
     gtagOptions: Object.keys(options).length ? options : undefined,
   });
@@ -380,13 +478,16 @@ export function ReflexGoogleAnalytics({ children, onReady, onPageView, onCommand
   }, []);
 
   // Keep consent in sync when the prop is driven by a Reflex State var.
-  const consentKey = JSON.stringify(props.consent ?? null);
-  const firstConsent = useRef(true);
+  const consentPayload = isPlainObject(props.consent) ? compact(props.consent) : null;
+  const consentKey =
+    consentPayload && Object.keys(consentPayload).length
+      ? JSON.stringify(toJsonSafe(consentPayload))
+      : "";
+  const lastConsentKey = useRef("");
   useEffect(() => {
-    if (!isPlainObject(props.consent) || !Object.keys(props.consent).length) return;
-    if (firstConsent.current && !state.initialized) return;
-    firstConsent.current = false;
-    api.consent("update", props.consent);
+    if (!consentKey || consentKey === lastConsentKey.current) return;
+    lastConsentKey.current = consentKey;
+    api.consent("update", consentPayload);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [consentKey]);
 

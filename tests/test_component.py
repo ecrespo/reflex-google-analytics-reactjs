@@ -1,9 +1,15 @@
 """The component must compile to the JSX the bridge understands."""
 
+import shutil
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import reflex as rx
 import reflex_google_analytics_reactjs as rga
+
+PACKAGE_DIR = Path(__file__).parents[1] / "custom_components" / "reflex_google_analytics_reactjs"
 
 
 class DemoState(rx.State):
@@ -87,3 +93,33 @@ def test_install_custom_order_and_disabled_config():
     app = SimpleNamespace(extra_app_wraps={})
     rga.install(app, config=False, order=7, measurement_id="G-X1", enabled=False)
     assert "enabled:false" in str(app.extra_app_wraps[(7, "GoogleAnalytics")](True))
+
+
+def test_pyi_stub_docstrings_are_clean():
+    stub = (PACKAGE_DIR / "google_analytics.pyi").read_text(encoding="utf-8")
+    body = stub.split("class GoogleAnalytics", 1)[1]
+    assert "----------" not in body
+    assert "include_hash: no description" not in body
+    assert "include_hash: Include the URL hash fragment" in body
+
+
+def test_jsx_bridge_hardening_guards():
+    jsx = (PACKAGE_DIR / "google_analytics.jsx").read_text(encoding="utf-8")
+    assert "isSafeGtagUrl" in jsx
+    assert "normalizeTrackers" in jsx
+    assert "MAX_PENDING_COMMANDS" in jsx
+    assert '"[circular]"' in jsx
+    assert 'typeof value === "bigint"' in jsx
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_jsx_bridge_syntax_valid():
+    jsx = (PACKAGE_DIR / "google_analytics.jsx").read_text(encoding="utf-8")
+    result = subprocess.run(
+        ["node", "--input-type=module", "--check"],
+        input=jsx,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

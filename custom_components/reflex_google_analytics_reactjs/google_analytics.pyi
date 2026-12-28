@@ -86,23 +86,23 @@ class GoogleAnalytics(Component):
             config: A config object, a path to a ``.toml``/``.json`` file, ``None``
                 to auto-discover ``google_analytics.toml`` (plus ``GOOGLE_ANALYTICS_*``
                 env vars), or ``False`` to rely on explicit props only.
-            measurement_id: ------------------------------------------------------------------ ids GA4 measurement id, ``G-XXXXXXXXXX``.
+            measurement_id: GA4 measurement id, ``G-XXXXXXXXXX``.
             trackers: Several Google products on one tag: ``[{"trackingId": "G-..."}, {"trackingId": "AW-...", "gtagOptions": {...}}]``. Takes precedence over ``measurement_id``.
-            enabled: ------------------------------------------------------------- behaviour Master switch. When False nothing is loaded and every action is a no-op.
+            enabled: Master switch. When False nothing is loaded and every action is a no-op.
             test_mode: react-ga4 test mode: gtag.js is never loaded, commands are only queued and reported to ``on_command``. Use it in development and tests.
             debug_mode: Flag hits for GA4 DebugView (Admin > DebugView).
             track_page_views: Send a page_view on each client-side navigation (the automatic one from ``config`` is turned off so the landing page is not counted twice).
-            include_search: Include the query string / the hash in the tracked page path.
-            include_hash: no description
+            include_search: Include the query string in the tracked page path.
+            include_hash: Include the URL hash fragment in the tracked page path.
             exclude_paths: Routes that never get a page_view. ``/admin`` is exact, ``/admin/*`` a prefix.
             respect_do_not_track: Skip initialization when the browser sends Do-Not-Track or Global Privacy Control.
-            gtag_url: ----------------------------------------------------------------- tag Alternative gtag.js URL (server-side tagging or a first-party proxy).
+            gtag_url: Alternative gtag.js URL (server-side tagging or a first-party proxy).
             nonce: CSP nonce for the injected gtag.js <script>.
             ga_options: Legacy analytics.js-style options react-ga4 maps to gtag (``cookieDomain``, ``userId``...).
             gtag_options: Raw ``gtag("config", id, {...})`` parameters (``cookie_flags``, ``groups``...).
             user_id: Signed-in user id sent with ``config``.
             user_properties: Initial ``user_properties``.
-            default_consent: ------------------------------------------------------------- consent Consent mode v2 defaults, sent before ``config``: ``{"analytics_storage": "denied", ..., "wait_for_update": 500}``.
+            default_consent: Consent mode v2 defaults, sent before ``config``: ``{"analytics_storage": "denied", ..., "wait_for_update": 500}``.
             consent: The current consent choice. Bind it to a State var and every change is sent as ``gtag("consent", "update", ...)``.
             ads_data_redaction: Redact ad click identifiers while ad_storage is denied.
             url_passthrough: Pass gclid/dclid through URLs while cookies are denied.
@@ -128,7 +128,7 @@ class GoogleAnalytics(Component):
             on_scroll_end: Fired when scrolling ends on the element.
             on_mount: Fired when the component is mounted to the page.
             on_unmount: Fired when the component is removed from the page. Only called during navigation, not on page refresh.
-            on_ready: -------------------------------------------------------------- events Fired once after mounting with the tracker status: ``{initialized, disabled, disabled_reason, test_mode, measurement_id, measurement_ids, opted_out, last_page}``.
+            on_ready: Fired once after mounting with the tracker status: ``{initialized, disabled, disabled_reason, test_mode, measurement_id, measurement_ids, opted_out, last_page}``.
             on_page_view: Fired after each automatic page view: ``{page_path, page_title, page_location}``.
             on_command: Fired for every gtag command: ``{command, args, test_mode, timestamp}``. Leave it unset in production: each command is a round trip to the backend.
             **props: Component props; they win over values from the config.
